@@ -1,0 +1,1138 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8"/>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+  <title>FitPulse Pro</title>
+
+  <!-- ═══ CDN DEPENDENCIES ═══ -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.0/css/all.min.css"/>
+  <link href="https://fonts.googleapis.com/css2?family=Bebas+Neue&family=Outfit:wght@300;400;500;600;700&display=swap" rel="stylesheet"/>
+
+  <!-- ═══ FIREBASE v10 (modular CDN) ═══
+       Free Spark plan: 1GB storage, 50k reads/day, 20k writes/day
+       No credit card required. -->
+  <script type="module">
+    import { initializeApp }          from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
+    import { getFirestore, collection, doc, setDoc, getDoc, getDocs, query, where, orderBy }
+                                      from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
+    import { getAuth, signInAnonymously, onAuthStateChanged }
+                                      from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
+
+    /* ══════════════════════════════════════════════════════════════
+       🔥 FIREBASE CONFIG
+       Replace the values below with YOUR project's config.
+       Steps to get config:
+         1. Go to https://console.firebase.google.com
+         2. Create project → "FitPulsePro"
+         3. Click </> (web) → register app → copy firebaseConfig
+         4. Enable Firestore: Build → Firestore Database → Start in test mode
+         5. Enable Auth: Build → Authentication → Sign-in method → Anonymous → Enable
+    ══════════════════════════════════════════════════════════════ */
+    const firebaseConfig = {
+      apiKey:            "AIzaSyAar4nzOlrFRpoUynjr_ruY-cnrWVwqsiY",
+      authDomain:        "fitpulsepro-eae06.firebaseapp.com",
+      projectId:         "fitpulsepro-eae06",
+      storageBucket:     "fitpulsepro-eae06.firebasestorage.app",
+      messagingSenderId: "588621091493",
+      appId:             "1:588621091493:web:1cb2d8477b8593e579f34c",
+    };
+
+    /* ── Init Firebase services ── */
+    const fbApp = initializeApp(firebaseConfig);
+    const db    = getFirestore(fbApp);
+    const auth  = getAuth(fbApp);
+
+    /* ── Sign in anonymously so we get a stable userId per device ──
+       Anonymous auth gives each user a unique UID without a login form.
+       The UID persists on the device (localStorage) so data is owned per device. */
+    let currentUserId = null;
+
+    signInAnonymously(auth).catch(err => {
+      console.warn("Firebase auth failed – running in offline mode:", err.message);
+      window.__firebaseOffline = true;
+    });
+
+    onAuthStateChanged(auth, user => {
+      if (user) {
+        currentUserId = user.uid;
+        window.__uid = user.uid;
+        window.dispatchEvent(new Event("fb-ready")); // tell the app Firebase is ready
+      }
+    });
+
+    /* ══════════════════════════════════════════════════════════════
+       DATABASE API  – exposed on window so the <script> tag can call them
+       Data model:
+         users/{uid}/logs/{YYYY-MM-DD}  → { date, entries:[], goal:{} }
+         users/{uid}/goal               → { type, target }
+    ══════════════════════════════════════════════════════════════ */
+
+    /** Save (overwrite) a day's log document */
+    window.dbSaveDay = async (dateStr, data) => {
+      if (!currentUserId) return;
+      const ref = doc(db, "users", currentUserId, "logs", dateStr);
+      await setDoc(ref, data, { merge: true });
+    };
+
+    /** Load a single day's document */
+    window.dbLoadDay = async (dateStr) => {
+      if (!currentUserId) return null;
+      const ref  = doc(db, "users", currentUserId, "logs", dateStr);
+      const snap = await getDoc(ref);
+      return snap.exists() ? snap.data() : null;
+    };
+
+    /** Load all log documents (for calendar/history) */
+    window.dbLoadAllDays = async () => {
+      if (!currentUserId) return [];
+      const col  = collection(db, "users", currentUserId, "logs");
+      const snap = await getDocs(col);
+      return snap.docs.map(d => d.data());
+    };
+
+    /** Save goal preference */
+    window.dbSaveGoal = async (goal) => {
+      if (!currentUserId) return;
+      const ref = doc(db, "users", currentUserId, "goal");
+      await setDoc(ref, goal);
+    };
+
+    /** Load goal preference */
+    window.dbLoadGoal = async () => {
+      if (!currentUserId) return null;
+      const ref  = doc(db, "users", currentUserId, "goal");
+      const snap = await getDoc(ref);
+      return snap.exists() ? snap.data() : null;
+    };
+
+  </script>
+
+  <!-- ═══ TAILWIND CONFIG ═══ -->
+  <script>
+    tailwind.config = {
+      theme: {
+        extend: {
+          fontFamily: { display: ['Bebas Neue','cursive'], body: ['Outfit','sans-serif'] },
+          colors: {
+            acid:  { 400:'#c8f135', 500:'#b5e018', 600:'#9bc714' },
+            night: { 950:'#070809', 900:'#0c0e10', 800:'#111416', 700:'#191c1f', 600:'#222629', 500:'#2d3236', 400:'#3d444b' },
+          }
+        }
+      }
+    }
+  </script>
+
+  <style>
+    /* ── Global reset & base ── */
+    *, *::before, *::after { box-sizing: border-box; margin: 0; }
+    html { scroll-behavior: smooth; }
+    body { font-family: 'Outfit', sans-serif; background: #070809; color: #d4d8dd; min-height:100dvh; }
+
+    /* ── Custom scrollbar ── */
+    ::-webkit-scrollbar { width:3px; height:3px; }
+    ::-webkit-scrollbar-track { background:#111416; }
+    ::-webkit-scrollbar-thumb { background:#3d444b; border-radius:2px; }
+
+    /* ── Nav ── */
+    .nav-tab { transition: color .2s; position:relative; }
+    .nav-tab::after { content:''; position:absolute; bottom:-2px; left:50%; transform:translateX(-50%) scaleX(0);
+      width:20px; height:2px; background:#c8f135; border-radius:1px; transition:transform .25s; }
+    .nav-tab.active { color:#c8f135; }
+    .nav-tab.active::after { transform:translateX(-50%) scaleX(1); }
+
+    /* ── SVG Ring animation ── */
+    .ring-bg   { fill:none; stroke:#222629; }
+    .ring-prog { fill:none; stroke:url(#rg); stroke-linecap:round;
+      transition: stroke-dashoffset .9s cubic-bezier(.4,0,.2,1); }
+
+    /* ── Workout category tabs ── */
+    .cat-tab { border:1px solid #2d3236; transition:all .2s; }
+    .cat-tab.active { border-color:#c8f135; color:#c8f135; background:rgba(200,241,53,.07); }
+
+    /* ── Exercise card ── */
+    .ex-card { background:linear-gradient(145deg,#111416,#191c1f); border:1px solid #222629;
+      transition: transform .2s, border-color .2s, box-shadow .2s; }
+    .ex-card:hover { transform:translateY(-4px); border-color:#c8f135;
+      box-shadow:0 12px 30px rgba(200,241,53,.12); }
+
+    /* ── Calendar heatmap cells ── */
+    .heat-cell { width:14px; height:14px; border-radius:2px; transition:transform .15s; cursor:default; }
+    .heat-cell:hover { transform:scale(1.4); z-index:10; }
+    .heat-0 { background:#191c1f; }
+    .heat-1 { background:#4a5c16; }
+    .heat-2 { background:#7a9a1c; }
+    .heat-3 { background:#b5e018; }
+
+    /* ── Input / select ── */
+    .fp-input, .fp-select {
+      background:#111416; border:1px solid #2d3236; color:#d4d8dd;
+      border-radius:.5rem; padding:.55rem .85rem; width:100%;
+      font-family:'Outfit',sans-serif; font-size:.9rem;
+      transition:border-color .2s; outline:none;
+    }
+    .fp-input:focus, .fp-select:focus { border-color:#c8f135; }
+    .fp-input::placeholder { color:#3d444b; }
+
+    /* ── Buttons ── */
+    .btn-acid { background:#c8f135; color:#070809; font-weight:700;
+      border-radius:.6rem; transition:background .2s, transform .1s; }
+    .btn-acid:hover  { background:#b5e018; }
+    .btn-acid:active { transform:scale(.97); }
+
+    /* ── Toast ── */
+    #toast { position:fixed; bottom:5.5rem; left:50%; transform:translateX(-50%);
+      background:#c8f135; color:#070809; padding:.45rem 1.2rem; border-radius:999px;
+      font-size:.82rem; font-weight:700; opacity:0; pointer-events:none;
+      transition:opacity .3s; z-index:9999; white-space:nowrap; }
+    #toast.show { opacity:1; }
+
+    /* ── Spinner ── */
+    .spin { animation:spin 1s linear infinite; }
+    @keyframes spin { to { transform:rotate(360deg); } }
+
+    /* ── Log entry slide-in ── */
+    @keyframes slideDown { from{opacity:0;transform:translateY(-6px)} to{opacity:1;transform:none} }
+    .log-row { animation:slideDown .2s ease; }
+
+    /* ── Status badge ── */
+    .status-dot { width:8px; height:8px; border-radius:50%; display:inline-block; }
+    .status-online  { background:#c8f135; box-shadow:0 0 6px #c8f13580; }
+    .status-offline { background:#ef4444; }
+
+    /* ── Section ── */
+    .section { display:none; }
+    .section.active { display:block; }
+
+    /* ── Progress bar (weekly/monthly) ── */
+    .prog-bar-wrap { background:#191c1f; border-radius:999px; overflow:hidden; height:8px; }
+    .prog-bar-fill { height:100%; background:linear-gradient(90deg,#7a9a1c,#c8f135);
+      border-radius:999px; transition:width .7s cubic-bezier(.4,0,.2,1); }
+
+    /* ── Tooltip ── */
+    [data-tip] { position:relative; }
+    [data-tip]:hover::after { content:attr(data-tip); position:absolute; bottom:120%; left:50%;
+      transform:translateX(-50%); background:#0c0e10; border:1px solid #2d3236;
+      color:#d4d8dd; font-size:.72rem; padding:.25rem .6rem; border-radius:.35rem;
+      white-space:nowrap; z-index:100; pointer-events:none; }
+  </style>
+</head>
+
+<body class="font-body">
+<!-- ══════════════════════════════════════════
+     LOADING SCREEN
+══════════════════════════════════════════ -->
+<div id="loadingScreen" class="fixed inset-0 bg-night-950 flex flex-col items-center justify-center z-50">
+  <p class="font-display text-4xl text-acid-400 tracking-widest mb-3">FITPULSE PRO</p>
+  <i class="fa-solid fa-circle-notch spin text-acid-400 text-xl"></i>
+  <p class="text-night-400 text-xs mt-3">Connecting to cloud…</p>
+</div>
+
+<!-- ══════════════════════════════════════════
+     MAIN APP SHELL
+══════════════════════════════════════════ -->
+<div id="appShell" class="hidden max-w-lg mx-auto px-4 pt-5 pb-28">
+
+  <!-- ─── Header ─── -->
+  <header class="flex items-center justify-between mb-5">
+    <div>
+      <h1 class="font-display text-3xl tracking-widest text-white leading-none">
+        FITPULSE<span class="text-acid-400">.</span>
+      </h1>
+      <p id="hdrDate" class="text-xs text-night-400 mt-0.5"></p>
+    </div>
+    <div class="flex items-center gap-2">
+      <!-- Online/offline status -->
+      <div class="flex items-center gap-1.5 bg-night-700 border border-night-500 rounded-full px-3 py-1">
+        <span id="statusDot" class="status-dot status-offline"></span>
+        <span id="statusTxt" class="text-xs text-night-400">offline</span>
+      </div>
+      <!-- User avatar (first 6 chars of uid) -->
+      <div class="w-8 h-8 rounded-full bg-night-700 border border-night-500 flex items-center justify-center">
+        <i class="fa-solid fa-user text-acid-400 text-xs"></i>
+      </div>
+    </div>
+  </header>
+
+  <!-- ─── Top Nav Tabs ─── -->
+  <nav class="flex gap-1 bg-night-800 border border-night-600 rounded-xl p-1 mb-6">
+    <button class="nav-tab active flex-1 py-2 text-xs font-semibold rounded-lg" onclick="showSection('dashboard',this)">
+      <i class="fa-solid fa-house mr-1"></i>Home
+    </button>
+    <button class="nav-tab flex-1 py-2 text-xs font-semibold rounded-lg" onclick="showSection('workouts',this)">
+      <i class="fa-solid fa-dumbbell mr-1"></i>Workouts
+    </button>
+    <button class="nav-tab flex-1 py-2 text-xs font-semibold rounded-lg" onclick="showSection('log',this)">
+      <i class="fa-solid fa-list-check mr-1"></i>Log
+    </button>
+    <button class="nav-tab flex-1 py-2 text-xs font-semibold rounded-lg" onclick="showSection('history',this)">
+      <i class="fa-solid fa-calendar-days mr-1"></i>History
+    </button>
+    <button class="nav-tab flex-1 py-2 text-xs font-semibold rounded-lg" onclick="showSection('settings',this)">
+      <i class="fa-solid fa-sliders mr-1"></i>Goals
+    </button>
+  </nav>
+
+  <!-- ══════════════════════════════════════════
+       SECTION 1 — DASHBOARD
+  ══════════════════════════════════════════ -->
+  <section id="sec-dashboard" class="section active">
+
+    <!-- Motivational Quote -->
+    <div class="bg-night-800 border border-night-600 rounded-2xl px-4 py-3 mb-5 relative overflow-hidden">
+      <div class="absolute -top-3 -right-3 text-7xl opacity-5 font-display text-acid-400 select-none">"</div>
+      <p class="text-xs font-semibold text-acid-400 uppercase tracking-widest mb-1">Daily Fuel</p>
+      <p id="quoteEl" class="text-sm text-night-400 italic leading-relaxed"></p>
+    </div>
+
+    <!-- Progress Ring Card -->
+    <div class="bg-night-800 border border-night-600 rounded-2xl p-5 mb-5 flex flex-col items-center">
+      <div class="flex items-center justify-between w-full mb-4">
+        <p class="text-xs font-semibold uppercase tracking-widest text-night-400">Today's Goal</p>
+        <span id="goalBadge" class="text-xs bg-night-700 border border-night-500 text-acid-400 px-2 py-0.5 rounded-full font-semibold"></span>
+      </div>
+
+      <!-- SVG Ring -->
+      <svg width="170" height="170" viewBox="0 0 170 170" style="filter:drop-shadow(0 0 20px rgba(200,241,53,.25))">
+        <defs>
+          <linearGradient id="rg" x1="0%" y1="0%" x2="100%" y2="100%">
+            <stop offset="0%"   stop-color="#7a9a1c"/>
+            <stop offset="100%" stop-color="#c8f135"/>
+          </linearGradient>
+        </defs>
+        <circle class="ring-bg"   cx="85" cy="85" r="72" stroke-width="13"/>
+        <circle class="ring-prog" cx="85" cy="85" r="72" stroke-width="13"
+                id="ringArc" stroke-dasharray="452" stroke-dashoffset="452"
+                transform="rotate(-90 85 85)"/>
+      </svg>
+
+      <!-- Center stats overlaid -->
+      <div class="text-center -mt-2">
+        <p id="ringVal" class="font-display text-4xl tracking-wider text-white">0</p>
+        <p class="text-xs text-night-400">of <span id="ringTarget">10,000</span> <span id="ringUnit">steps</span></p>
+      </div>
+
+      <!-- % pill -->
+      <div class="mt-3 bg-night-700 border border-night-500 rounded-full px-5 py-1 text-sm font-bold text-acid-400">
+        <span id="ringPct">0</span>% complete
+      </div>
+    </div>
+
+    <!-- Quick Stats Row -->
+    <div class="grid grid-cols-3 gap-3 mb-5">
+      <div class="bg-night-800 border border-night-600 rounded-xl p-3 text-center">
+        <p id="qs-steps" class="font-display text-xl tracking-wider text-acid-400">0</p>
+        <p class="text-xs text-night-400 mt-0.5">Steps</p>
+      </div>
+      <div class="bg-night-800 border border-night-600 rounded-xl p-3 text-center">
+        <p id="qs-mins" class="font-display text-xl tracking-wider text-acid-400">0</p>
+        <p class="text-xs text-night-400 mt-0.5">Minutes</p>
+      </div>
+      <div class="bg-night-800 border border-night-600 rounded-xl p-3 text-center">
+        <p id="qs-cals" class="font-display text-xl tracking-wider text-acid-400">0</p>
+        <p class="text-xs text-night-400 mt-0.5">kcal</p>
+      </div>
+    </div>
+
+    <!-- Weekly Snapshot -->
+    <div class="bg-night-800 border border-night-600 rounded-2xl p-4">
+      <p class="text-xs font-semibold uppercase tracking-widest text-night-400 mb-3">This Week</p>
+      <div id="weekSnap" class="flex gap-1.5 justify-between"></div>
+    </div>
+  </section>
+
+  <!-- ══════════════════════════════════════════
+       SECTION 2 — WORKOUT LIBRARY (PPL)
+  ══════════════════════════════════════════ -->
+  <section id="sec-workouts" class="section">
+    <div class="flex items-center justify-between mb-4">
+      <h2 class="font-display text-2xl tracking-wider text-white">WORKOUTS</h2>
+    </div>
+
+    <!-- Push / Pull / Legs tabs -->
+    <div class="flex gap-2 mb-5">
+      <button class="cat-tab active text-xs font-bold px-4 py-1.5 rounded-full" onclick="filterCat('push',this)">PUSH</button>
+      <button class="cat-tab text-xs font-bold px-4 py-1.5 rounded-full"        onclick="filterCat('pull',this)">PULL</button>
+      <button class="cat-tab text-xs font-bold px-4 py-1.5 rounded-full"        onclick="filterCat('legs',this)">LEGS</button>
+      <button class="cat-tab text-xs font-bold px-4 py-1.5 rounded-full"        onclick="filterCat('cardio',this)">CARDIO</button>
+    </div>
+
+    <div id="exGrid" class="grid grid-cols-2 gap-3"></div>
+  </section>
+
+  <!-- ══════════════════════════════════════════
+       SECTION 3 — MANUAL LOGGER + TODAY'S LOG
+  ══════════════════════════════════════════ -->
+  <section id="sec-log" class="section">
+    <h2 class="font-display text-2xl tracking-wider text-white mb-4">ACTIVITY LOG</h2>
+
+    <!-- Add Activity form -->
+    <div class="bg-night-800 border border-night-600 rounded-2xl p-4 mb-5">
+      <p class="text-xs font-semibold uppercase tracking-widest text-acid-400 mb-3">Add Activity</p>
+      <div class="flex flex-col gap-3">
+        <select id="logType" class="fp-select">
+          <option value="steps">🦶 Steps</option>
+          <option value="minutes">⏱ Active Minutes</option>
+          <option value="calories">🔥 Calories (kcal)</option>
+        </select>
+        <input id="logVal" type="number" min="1" placeholder="Enter amount…" class="fp-input"/>
+        <input id="logNote" type="text" placeholder="Note (optional)…" class="fp-input"/>
+        <button onclick="addEntry()" class="btn-acid py-2.5 text-sm">
+          <i class="fa-solid fa-plus mr-1"></i> Add Entry
+        </button>
+      </div>
+    </div>
+
+    <!-- Today's entries list -->
+    <div class="bg-night-800 border border-night-600 rounded-2xl p-4">
+      <div class="flex items-center justify-between mb-3">
+        <p class="text-xs font-semibold uppercase tracking-widest text-acid-400">Today's Entries</p>
+        <span id="entryCount" class="text-xs text-night-400"></span>
+      </div>
+      <ul id="logList" class="flex flex-col gap-2"></ul>
+      <p id="logEmpty" class="text-night-400 text-sm text-center py-5">Nothing logged yet today.</p>
+    </div>
+  </section>
+
+  <!-- ══════════════════════════════════════════
+       SECTION 4 — HISTORY (Calendar + charts)
+  ══════════════════════════════════════════ -->
+  <section id="sec-history" class="section">
+    <h2 class="font-display text-2xl tracking-wider text-white mb-4">HISTORY</h2>
+
+    <!-- View toggle -->
+    <div class="flex gap-2 mb-5">
+      <button id="vw-week"  class="cat-tab active text-xs font-bold px-4 py-1.5 rounded-full" onclick="setHistoryView('week',this)">WEEK</button>
+      <button id="vw-month" class="cat-tab text-xs font-bold px-4 py-1.5 rounded-full"        onclick="setHistoryView('month',this)">MONTH</button>
+      <button id="vw-all"   class="cat-tab text-xs font-bold px-4 py-1.5 rounded-full"        onclick="setHistoryView('all',this)">ALL TIME</button>
+    </div>
+
+    <!-- Summary stats for selected period -->
+    <div class="grid grid-cols-3 gap-3 mb-5">
+      <div class="bg-night-800 border border-night-600 rounded-xl p-3 text-center">
+        <p id="hist-steps" class="font-display text-lg tracking-wider text-acid-400">0</p>
+        <p class="text-xs text-night-400 mt-0.5">Steps</p>
+      </div>
+      <div class="bg-night-800 border border-night-600 rounded-xl p-3 text-center">
+        <p id="hist-mins"  class="font-display text-lg tracking-wider text-acid-400">0</p>
+        <p class="text-xs text-night-400 mt-0.5">Minutes</p>
+      </div>
+      <div class="bg-night-800 border border-night-600 rounded-xl p-3 text-center">
+        <p id="hist-cals"  class="font-display text-lg tracking-wider text-acid-400">0</p>
+        <p class="text-xs text-night-400 mt-0.5">kcal</p>
+      </div>
+    </div>
+
+    <!-- Goal completion rate -->
+    <div class="bg-night-800 border border-night-600 rounded-2xl p-4 mb-5">
+      <div class="flex justify-between items-center mb-2">
+        <p class="text-xs font-semibold uppercase tracking-widest text-night-400">Goal Completion Rate</p>
+        <p id="compRate" class="text-acid-400 font-bold text-sm">0%</p>
+      </div>
+      <div class="prog-bar-wrap"><div id="compBar" class="prog-bar-fill" style="width:0%"></div></div>
+    </div>
+
+    <!-- Calendar Heatmap -->
+    <div class="bg-night-800 border border-night-600 rounded-2xl p-4 mb-5">
+      <p class="text-xs font-semibold uppercase tracking-widest text-night-400 mb-3">Activity Heatmap</p>
+      <!-- Month label row -->
+      <div id="calMonths" class="flex gap-0.5 mb-1 text-night-400" style="font-size:9px;"></div>
+      <!-- Day-of-week labels -->
+      <div class="flex gap-1">
+        <div class="flex flex-col gap-0.5 mr-0.5 text-night-400" style="font-size:8px; width:14px;">
+          <span class="h-3.5 flex items-center">M</span>
+          <span class="h-3.5 flex items-center"></span>
+          <span class="h-3.5 flex items-center">W</span>
+          <span class="h-3.5 flex items-center"></span>
+          <span class="h-3.5 flex items-center">F</span>
+          <span class="h-3.5 flex items-center"></span>
+          <span class="h-3.5 flex items-center">S</span>
+        </div>
+        <!-- Calendar grid (weeks × days) -->
+        <div id="calGrid" class="flex gap-0.5 flex-wrap" style="display:flex!important; gap:3px;"></div>
+      </div>
+      <!-- Legend -->
+      <div class="flex items-center gap-2 mt-3">
+        <span class="text-xs text-night-400">Less</span>
+        <span class="heat-cell heat-0"></span>
+        <span class="heat-cell heat-1"></span>
+        <span class="heat-cell heat-2"></span>
+        <span class="heat-cell heat-3"></span>
+        <span class="text-xs text-night-400">More</span>
+      </div>
+    </div>
+
+    <!-- Per-day breakdown list for current view -->
+    <div class="bg-night-800 border border-night-600 rounded-2xl p-4">
+      <p class="text-xs font-semibold uppercase tracking-widest text-night-400 mb-3">Day Breakdown</p>
+      <div id="histList" class="flex flex-col gap-2"></div>
+      <p id="histEmpty" class="text-night-400 text-sm text-center py-4 hidden">No data for this period.</p>
+    </div>
+  </section>
+
+  <!-- ══════════════════════════════════════════
+       SECTION 5 — GOAL SETTINGS
+  ══════════════════════════════════════════ -->
+  <section id="sec-settings" class="section">
+    <h2 class="font-display text-2xl tracking-wider text-white mb-4">GOAL SETTINGS</h2>
+
+    <div class="bg-night-800 border border-night-600 rounded-2xl p-5 flex flex-col gap-4 mb-5">
+      <div>
+        <label class="block text-xs font-semibold uppercase tracking-widest text-night-400 mb-1.5">Goal Type</label>
+        <select id="goalType" class="fp-select">
+          <option value="steps">🦶 Steps</option>
+          <option value="minutes">⏱ Active Minutes</option>
+          <option value="calories">🔥 Calories (kcal)</option>
+        </select>
+      </div>
+      <div>
+        <label class="block text-xs font-semibold uppercase tracking-widest text-night-400 mb-1.5">Daily Target</label>
+        <input id="goalTarget" type="number" min="1" placeholder="e.g. 10000" class="fp-input"/>
+        <p class="text-xs text-night-400 mt-1.5">Suggestions: Steps → 10000 · Minutes → 30 · Calories → 500</p>
+      </div>
+      <button onclick="saveGoal()" class="btn-acid py-2.5 text-sm">
+        <i class="fa-solid fa-floppy-disk mr-1"></i> Save Goal
+      </button>
+      <div class="bg-night-900 border border-night-600 rounded-xl p-3 text-sm">
+        Current: <span id="goalCurrent" class="text-acid-400 font-semibold"></span>
+      </div>
+    </div>
+
+    <!-- Danger zone -->
+    <div class="bg-night-800 border border-red-900/40 rounded-2xl p-4">
+      <p class="text-xs font-semibold uppercase tracking-widest text-red-400 mb-3">Danger Zone</p>
+      <button onclick="clearToday()" class="w-full border border-red-800 hover:bg-red-950 text-red-400 font-semibold py-2 rounded-xl text-sm transition-colors">
+        <i class="fa-solid fa-trash-can mr-1"></i> Clear Today's Log
+      </button>
+    </div>
+  </section>
+
+</div><!-- /appShell -->
+
+<!-- Toast notification -->
+<div id="toast"></div>
+
+<!-- ══════════════════════════════════════════
+     MAIN JAVASCRIPT
+══════════════════════════════════════════ -->
+<script>
+/* ════════════════════════════════════════════════════════
+   CONSTANTS
+════════════════════════════════════════════════════════ */
+
+const QUOTES = [
+  "Champions aren't made in gyms. They're made from something deep inside them.",
+  "The body achieves what the mind believes.",
+  "No pain, no gain. Shut up and train.",
+  "Your only limit is you. Push harder.",
+  "Don't wish for it — work for it.",
+  "Sweat is just fat crying.",
+  "One rep at a time. One day at a time.",
+  "Strong mind, strong body, strong life.",
+  "Be stronger than your excuses.",
+  "Results happen over time, not overnight. Work hard, stay consistent.",
+  "You didn't come this far to only come this far.",
+  "Train insane or remain the same."
+];
+
+/* Push / Pull / Legs / Cardio exercise library */
+const EXERCISES = [
+  // PUSH
+  { name:"Bench Press",      emoji:"🏋️", cat:"push", type:"minutes", val:15, muscles:"Chest · Triceps · Shoulders" },
+  { name:"Overhead Press",   emoji:"💪", cat:"push", type:"minutes", val:12, muscles:"Shoulders · Triceps" },
+  { name:"Push-Ups",         emoji:"⬆️", cat:"push", type:"minutes", val:10, muscles:"Chest · Triceps · Core" },
+  { name:"Incline DB Press", emoji:"📐", cat:"push", type:"minutes", val:12, muscles:"Upper Chest · Shoulders" },
+  { name:"Tricep Dips",      emoji:"🔻", cat:"push", type:"minutes", val:10, muscles:"Triceps · Chest" },
+  { name:"Lateral Raises",   emoji:"🦅", cat:"push", type:"minutes", val:8,  muscles:"Side Delts" },
+  // PULL
+  { name:"Deadlift",         emoji:"⚡", cat:"pull", type:"minutes", val:20, muscles:"Back · Hamstrings · Glutes" },
+  { name:"Pull-Ups",         emoji:"🔼", cat:"pull", type:"minutes", val:10, muscles:"Lats · Biceps" },
+  { name:"Barbell Row",      emoji:"🎣", cat:"pull", type:"minutes", val:15, muscles:"Back · Biceps" },
+  { name:"Face Pulls",       emoji:"🎯", cat:"pull", type:"minutes", val:8,  muscles:"Rear Delts · Rotator Cuff" },
+  { name:"Bicep Curls",      emoji:"💪", cat:"pull", type:"minutes", val:10, muscles:"Biceps · Forearms" },
+  { name:"Lat Pulldown",     emoji:"⬇️", cat:"pull", type:"minutes", val:12, muscles:"Lats · Biceps" },
+  // LEGS
+  { name:"Squat",            emoji:"🦵", cat:"legs", type:"minutes", val:20, muscles:"Quads · Glutes · Hamstrings" },
+  { name:"Romanian DL",      emoji:"🏗️", cat:"legs", type:"minutes", val:15, muscles:"Hamstrings · Glutes" },
+  { name:"Leg Press",        emoji:"🦿", cat:"legs", type:"minutes", val:15, muscles:"Quads · Glutes" },
+  { name:"Lunges",           emoji:"🏃", cat:"legs", type:"minutes", val:12, muscles:"Quads · Glutes · Balance" },
+  { name:"Leg Curl",         emoji:"🌀", cat:"legs", type:"minutes", val:10, muscles:"Hamstrings" },
+  { name:"Calf Raises",      emoji:"🧦", cat:"legs", type:"minutes", val:8,  muscles:"Calves" },
+  // CARDIO
+  { name:"Running",          emoji:"🏃", cat:"cardio", type:"minutes", val:30, muscles:"Full Body · Cardio" },
+  { name:"Cycling",          emoji:"🚴", cat:"cardio", type:"minutes", val:30, muscles:"Legs · Cardio" },
+  { name:"Jump Rope",        emoji:"🪢", cat:"cardio", type:"minutes", val:15, muscles:"Full Body · Cardio" },
+  { name:"Burpees",          emoji:"🔥", cat:"cardio", type:"minutes", val:10, muscles:"Full Body · HIIT" },
+  { name:"Jump Jacks",       emoji:"🤸", cat:"cardio", type:"minutes", val:10, muscles:"Full Body" },
+  { name:"Rowing Machine",   emoji:"🚣", cat:"cardio", type:"minutes", val:20, muscles:"Back · Arms · Cardio" },
+];
+
+const RING_CIRC    = 452;   // 2π × 72
+const DEFAULT_GOAL = { type:"steps", target:10000 };
+
+/* ════════════════════════════════════════════════════════
+   APP STATE
+════════════════════════════════════════════════════════ */
+let entries    = [];   // today's log entries
+let goal       = { ...DEFAULT_GOAL };
+let allDays    = {};   // { "YYYY-MM-DD": { entries:[], goal:{} } } — loaded from Firestore
+let fbReady    = false;
+let histView   = "week";
+let activeCat  = "push";
+
+/* ════════════════════════════════════════════════════════
+   DATE UTILITIES
+════════════════════════════════════════════════════════ */
+
+/** Returns today's date as "YYYY-MM-DD" in device local time */
+function todayStr() {
+  const d = new Date();
+  return `${d.getFullYear()}-${pad(d.getMonth()+1)}-${pad(d.getDate())}`;
+}
+function pad(n) { return String(n).padStart(2,'0'); }
+
+/** Format a YYYY-MM-DD string to a readable label like "Mon, Jan 6" */
+function fmtDate(str) {
+  const [y,m,d] = str.split('-').map(Number);
+  return new Date(y, m-1, d).toLocaleDateString('en-US', { weekday:'short', month:'short', day:'numeric' });
+}
+
+/* ════════════════════════════════════════════════════════
+   LOCAL STORAGE FALLBACK
+   Used when Firebase is not yet configured or offline.
+   All ls* functions mirror the db* Firebase functions.
+════════════════════════════════════════════════════════ */
+function lsSaveDay(dateStr, data)  { localStorage.setItem(`fp_day_${dateStr}`, JSON.stringify(data)); }
+function lsLoadDay(dateStr)        { const r=localStorage.getItem(`fp_day_${dateStr}`); return r?JSON.parse(r):null; }
+function lsSaveGoal(g)             { localStorage.setItem('fp_goal', JSON.stringify(g)); }
+function lsLoadGoal()              { const r=localStorage.getItem('fp_goal'); return r?JSON.parse(r):null; }
+
+/** Load all days from localStorage (for calendar when offline) */
+function lsLoadAllDays() {
+  const days = {};
+  for (const k of Object.keys(localStorage)) {
+    if (k.startsWith('fp_day_')) {
+      const dateStr = k.replace('fp_day_','');
+      try { days[dateStr] = JSON.parse(localStorage.getItem(k)); } catch{}
+    }
+  }
+  return days;
+}
+
+/* ════════════════════════════════════════════════════════
+   FIREBASE ONLINE SYNC
+   Wraps the window.db* functions set by the module script.
+   Falls back to localStorage silently if Firebase is offline.
+════════════════════════════════════════════════════════ */
+const isFirebaseConfigured = () =>
+  typeof window.dbSaveDay === 'function' && !window.__firebaseOffline;
+
+async function syncSaveDay(dateStr, data) {
+  lsSaveDay(dateStr, data);                      // always save locally first
+  if (isFirebaseConfigured()) {
+    try { await window.dbSaveDay(dateStr, data); } catch(e){ console.warn('sync error',e); }
+  }
+}
+
+async function syncLoadDay(dateStr) {
+  if (isFirebaseConfigured()) {
+    try {
+      const remote = await window.dbLoadDay(dateStr);
+      if (remote) { lsSaveDay(dateStr, remote); return remote; }
+    } catch(e){ console.warn('sync error',e); }
+  }
+  return lsLoadDay(dateStr);
+}
+
+async function syncLoadAllDays() {
+  if (isFirebaseConfigured()) {
+    try {
+      const docs = await window.dbLoadAllDays();
+      const map  = {};
+      docs.forEach(d => { map[d.date] = d; lsSaveDay(d.date, d); });
+      return map;
+    } catch(e){ console.warn('sync error',e); }
+  }
+  return lsLoadAllDays();
+}
+
+async function syncSaveGoal(g) {
+  lsSaveGoal(g);
+  if (isFirebaseConfigured()) {
+    try { await window.dbSaveGoal(g); } catch(e){}
+  }
+}
+
+async function syncLoadGoal() {
+  if (isFirebaseConfigured()) {
+    try {
+      const remote = await window.dbLoadGoal();
+      if (remote) { lsSaveGoal(remote); return remote; }
+    } catch(e){}
+  }
+  return lsLoadGoal();
+}
+
+/* ════════════════════════════════════════════════════════
+   NAVIGATION
+════════════════════════════════════════════════════════ */
+function showSection(id, btn) {
+  document.querySelectorAll('.section').forEach(s => s.classList.remove('active'));
+  document.querySelectorAll('.nav-tab').forEach(b => b.classList.remove('active'));
+  document.getElementById(`sec-${id}`).classList.add('active');
+  if (btn) btn.classList.add('active');
+  if (id === 'history')  { renderHistory(); }
+  if (id === 'log')      { renderLog(); }
+  if (id === 'settings') { fillSettingsForm(); }
+}
+
+/* ════════════════════════════════════════════════════════
+   DASHBOARD RENDERING
+════════════════════════════════════════════════════════ */
+
+/** Update the SVG ring, labels, and quick-stat tiles based on current entries + goal */
+function updateDashboard() {
+  const total = sumType(goal.type);
+  const pct   = Math.min(total / goal.target, 1);
+  const off   = RING_CIRC * (1 - pct);   // dashoffset 452→0 as progress goes 0→100%
+
+  document.getElementById('ringArc').setAttribute('stroke-dashoffset', off.toFixed(2));
+  document.getElementById('ringVal').textContent    = total.toLocaleString();
+  document.getElementById('ringTarget').textContent = goal.target.toLocaleString();
+  document.getElementById('ringUnit').textContent   = unitLabel(goal.type);
+  document.getElementById('ringPct').textContent    = Math.round(pct*100);
+
+  const goalLabels = { steps:'Steps', minutes:'Active Min', calories:'kcal' };
+  document.getElementById('goalBadge').textContent = goalLabels[goal.type];
+
+  document.getElementById('qs-steps').textContent = sumType('steps').toLocaleString();
+  document.getElementById('qs-mins').textContent  = sumType('minutes').toLocaleString();
+  document.getElementById('qs-cals').textContent  = sumType('calories').toLocaleString();
+
+  renderWeekSnap();
+}
+
+/** Renders 7 day pills for the current week on the dashboard */
+function renderWeekSnap() {
+  const today  = new Date();
+  const wrap   = document.getElementById('weekSnap');
+  const days   = ['S','M','T','W','T','F','S'];
+  wrap.innerHTML = '';
+
+  for (let i = 6; i >= 0; i--) {
+    const d    = new Date(today); d.setDate(today.getDate() - i);
+    const key  = `${d.getFullYear()}-${pad(d.getMonth()+1)}-${pad(d.getDate())}`;
+    const isToday = (key === todayStr());
+    const data = allDays[key];
+    const done = data ? goalMet(data) : false;
+
+    const el = document.createElement('div');
+    el.className = 'flex flex-col items-center gap-1 flex-1';
+    el.innerHTML = `
+      <span class="text-xs ${isToday ? 'text-acid-400 font-bold' : 'text-night-400'}">${days[d.getDay()]}</span>
+      <div class="w-8 h-8 rounded-full flex items-center justify-center text-xs border
+        ${isToday ? 'border-acid-500' : 'border-night-600'}
+        ${done    ? 'bg-acid-400 text-night-950 font-bold' : 'bg-night-700 text-night-400'}">
+        ${done ? '<i class="fa-solid fa-check text-xs"></i>' : d.getDate()}
+      </div>
+    `;
+    wrap.appendChild(el);
+  }
+}
+
+/** Returns true if the given day's data meets the goal */
+function goalMet(dayData) {
+  if (!dayData || !dayData.entries) return false;
+  const g     = dayData.goal || goal;
+  const total = (dayData.entries || []).filter(e => e.type === g.type).reduce((s,e)=>s+e.value,0);
+  return total >= g.target;
+}
+
+function sumType(type) {
+  return entries.filter(e => e.type === type).reduce((s,e)=>s+e.value, 0);
+}
+
+function unitLabel(type) {
+  return type==='steps' ? 'steps' : type==='minutes' ? 'min' : 'kcal';
+}
+
+/* ════════════════════════════════════════════════════════
+   WORKOUT LIBRARY
+════════════════════════════════════════════════════════ */
+function buildExGrid(cat) {
+  activeCat = cat;
+  const grid = document.getElementById('exGrid');
+  const list = EXERCISES.filter(e => e.cat === cat);
+  grid.innerHTML = list.map(w => `
+    <div class="ex-card rounded-2xl p-4 flex flex-col gap-2">
+      <span class="text-3xl">${w.emoji}</span>
+      <p class="font-semibold text-sm text-white leading-tight">${w.name}</p>
+      <p class="text-xs text-night-400 leading-snug">${w.muscles}</p>
+      <p class="text-xs text-acid-400 font-semibold">~${w.val} ${unitLabel(w.type)}</p>
+      <button onclick="quickLog('${w.type}',${w.val},'${w.name}')"
+        class="mt-auto btn-acid py-1.5 text-xs">
+        <i class="fa-solid fa-plus mr-1"></i> Log
+      </button>
+    </div>
+  `).join('');
+}
+
+function filterCat(cat, btn) {
+  document.querySelectorAll('.cat-tab').forEach(b => b.classList.remove('active'));
+  btn.classList.add('active');
+  buildExGrid(cat);
+}
+
+function quickLog(type, value, label) {
+  pushEntry(type, value, label);
+  showToast(`${label} logged!`);
+}
+
+/* ════════════════════════════════════════════════════════
+   ACTIVITY LOGGER
+════════════════════════════════════════════════════════ */
+
+/** Called by the Add Entry button in the Log section */
+async function addEntry() {
+  const type  = document.getElementById('logType').value;
+  const value = parseInt(document.getElementById('logVal').value, 10);
+  const note  = document.getElementById('logNote').value.trim();
+
+  if (!value || value <= 0) { showToast('Enter a valid amount!'); return; }
+
+  const labelMap = { steps:'Steps', minutes:'Active Minutes', calories:'Calories' };
+  pushEntry(type, value, labelMap[type], note);
+  document.getElementById('logVal').value  = '';
+  document.getElementById('logNote').value = '';
+  showToast('Activity saved to cloud ✓');
+  renderLog();
+}
+
+/** Core: create entry object, save locally + cloud, refresh UI */
+async function pushEntry(type, value, label, note='') {
+  const entry = {
+    id: Date.now(), type, value, label, note,
+    ts: new Date().toLocaleTimeString([], { hour:'2-digit', minute:'2-digit' })
+  };
+  entries.push(entry);
+
+  const dayData = { date: todayStr(), entries, goal };
+  allDays[todayStr()] = dayData;
+
+  await syncSaveDay(todayStr(), dayData);  // save to Firestore + localStorage
+  updateDashboard();
+}
+
+/** Renders the Today's Log list */
+function renderLog() {
+  const list  = document.getElementById('logList');
+  const empty = document.getElementById('logEmpty');
+  const count = document.getElementById('entryCount');
+
+  count.textContent = entries.length ? `${entries.length} entr${entries.length===1?'y':'ies'}` : '';
+
+  if (!entries.length) { list.innerHTML=''; empty.classList.remove('hidden'); return; }
+  empty.classList.add('hidden');
+
+  list.innerHTML = [...entries].reverse().map(e => `
+    <li class="log-row flex items-center justify-between bg-night-900 border border-night-600 rounded-xl px-3 py-2.5">
+      <div class="flex flex-col">
+        <span class="text-sm font-medium text-white">${e.label}${e.note ? ` <span class="text-night-400 font-normal">· ${e.note}</span>` : ''}</span>
+        <span class="text-xs text-night-400">${e.value.toLocaleString()} ${unitLabel(e.type)} · ${e.ts}</span>
+      </div>
+      <button onclick="deleteEntry(${e.id})"
+        class="text-night-400 hover:text-red-400 transition-colors ml-3 p-1 text-sm">
+        <i class="fa-solid fa-xmark"></i>
+      </button>
+    </li>
+  `).join('');
+}
+
+async function deleteEntry(id) {
+  entries = entries.filter(e => e.id !== id);
+  const dayData = { date: todayStr(), entries, goal };
+  allDays[todayStr()] = dayData;
+  await syncSaveDay(todayStr(), dayData);
+  updateDashboard();
+  renderLog();
+  showToast('Entry removed.');
+}
+
+/* ════════════════════════════════════════════════════════
+   HISTORY — Calendar Heatmap + Breakdown
+════════════════════════════════════════════════════════ */
+
+function setHistoryView(view, btn) {
+  histView = view;
+  document.querySelectorAll('#sec-history .cat-tab').forEach(b => b.classList.remove('active'));
+  btn.classList.add('active');
+  renderHistory();
+}
+
+async function renderHistory() {
+  // Re-fetch all days in case new data came in
+  allDays = await syncLoadAllDays();
+
+  renderCalendar();
+  renderPeriodStats();
+  renderHistList();
+}
+
+/** GitHub-style activity heatmap for the past 16 weeks */
+function renderCalendar() {
+  const grid   = document.getElementById('calGrid');
+  const months = document.getElementById('calMonths');
+  grid.innerHTML   = '';
+  months.innerHTML = '';
+
+  const today   = new Date();
+  const weeks   = 16;
+  const total   = weeks * 7;
+  // Start from Monday of (today − total days)
+  const start   = new Date(today);
+  start.setDate(today.getDate() - total + 1);
+
+  // Adjust to previous Monday
+  const dayOfWeek = (start.getDay() + 6) % 7; // 0=Mon
+  start.setDate(start.getDate() - dayOfWeek);
+
+  // Build week columns
+  const cols = [];
+  let cursor = new Date(start);
+  for (let w = 0; w < weeks + 1; w++) {
+    const col = document.createElement('div');
+    col.style.cssText = 'display:flex;flex-direction:column;gap:3px;';
+    for (let d = 0; d < 7; d++) {
+      const key     = `${cursor.getFullYear()}-${pad(cursor.getMonth()+1)}-${pad(cursor.getDate())}`;
+      const isFuture= cursor > today;
+      const data    = allDays[key];
+      const pct     = data ? getPct(data) : 0;
+      const heat    = isFuture ? '' : pct >= 1 ? 'heat-3' : pct >= 0.5 ? 'heat-2' : pct > 0 ? 'heat-1' : 'heat-0';
+      const cell    = document.createElement('span');
+      cell.className = `heat-cell ${heat}`;
+      if (!isFuture) cell.setAttribute('data-tip', `${fmtDate(key)}: ${Math.round(pct*100)}%`);
+      col.appendChild(cell);
+      cursor.setDate(cursor.getDate() + 1);
+    }
+    cols.push(col);
+    grid.appendChild(col);
+  }
+}
+
+function getPct(dayData) {
+  if (!dayData || !dayData.entries) return 0;
+  const g     = dayData.goal || goal;
+  const total = (dayData.entries||[]).filter(e=>e.type===g.type).reduce((s,e)=>s+e.value,0);
+  return Math.min(total / g.target, 1);
+}
+
+/** Render summary stats & list for week/month/all view */
+function renderPeriodStats() {
+  const days = getViewDays();
+  let totSteps=0, totMins=0, totCals=0, met=0;
+
+  days.forEach(key => {
+    const d = allDays[key];
+    if (!d || !d.entries) return;
+    d.entries.forEach(e => {
+      if (e.type==='steps')   totSteps += e.value;
+      if (e.type==='minutes') totMins  += e.value;
+      if (e.type==='calories')totCals  += e.value;
+    });
+    if (goalMet(d)) met++;
+  });
+
+  document.getElementById('hist-steps').textContent = totSteps.toLocaleString();
+  document.getElementById('hist-mins').textContent  = totMins.toLocaleString();
+  document.getElementById('hist-cals').textContent  = totCals.toLocaleString();
+
+  const rate = days.length ? Math.round((met/days.length)*100) : 0;
+  document.getElementById('compRate').textContent = `${rate}%`;
+  document.getElementById('compBar').style.width  = `${rate}%`;
+}
+
+function renderHistList() {
+  const list  = document.getElementById('histList');
+  const empty = document.getElementById('histEmpty');
+  const days  = getViewDays().filter(k => allDays[k] && allDays[k].entries && allDays[k].entries.length);
+
+  if (!days.length) {
+    list.innerHTML=''; empty.classList.remove('hidden'); return;
+  }
+  empty.classList.add('hidden');
+
+  list.innerHTML = [...days].sort((a,b)=>b.localeCompare(a)).map(key => {
+    const d    = allDays[key];
+    const pct  = Math.round(getPct(d)*100);
+    const done = pct >= 100;
+    return `
+      <div class="bg-night-900 border border-night-600 rounded-xl px-3 py-2.5 flex items-center justify-between">
+        <div>
+          <p class="text-sm font-medium text-white flex items-center gap-2">
+            ${fmtDate(key)}
+            ${done ? '<span class="text-xs bg-acid-400 text-night-950 font-bold px-1.5 py-0.5 rounded-full">✓ Goal</span>' : ''}
+          </p>
+          <p class="text-xs text-night-400 mt-0.5">${(d.entries||[]).length} entr${d.entries.length===1?'y':'ies'}</p>
+        </div>
+        <div class="text-right">
+          <p class="text-sm font-bold ${done ? 'text-acid-400' : 'text-night-400'}">${pct}%</p>
+          <div class="prog-bar-wrap w-20 mt-1"><div class="prog-bar-fill" style="width:${pct}%"></div></div>
+        </div>
+      </div>
+    `;
+  }).join('');
+}
+
+/** Returns array of date strings for the current histView period */
+function getViewDays() {
+  const today = new Date();
+  const keys  = [];
+  const n = histView==='week' ? 7 : histView==='month' ? 30 : 365;
+  for (let i=0; i<n; i++) {
+    const d = new Date(today); d.setDate(today.getDate()-i);
+    keys.push(`${d.getFullYear()}-${pad(d.getMonth()+1)}-${pad(d.getDate())}`);
+  }
+  return keys;
+}
+
+/* ════════════════════════════════════════════════════════
+   GOAL SETTINGS
+════════════════════════════════════════════════════════ */
+function fillSettingsForm() {
+  document.getElementById('goalType').value   = goal.type;
+  document.getElementById('goalTarget').value = goal.target;
+  updateGoalLabel();
+}
+
+async function saveGoal() {
+  const type   = document.getElementById('goalType').value;
+  const target = parseInt(document.getElementById('goalTarget').value, 10);
+  if (!target || target <= 0) { showToast('Enter a valid target.'); return; }
+  goal = { type, target };
+  await syncSaveGoal(goal);       // save to Firestore + localStorage
+  updateGoalLabel();
+  updateDashboard();
+  showToast('Goal saved to cloud ✓');
+}
+
+function updateGoalLabel() {
+  const map = { steps:'Steps', minutes:'Active Minutes', calories:'Calories (kcal)' };
+  document.getElementById('goalCurrent').textContent =
+    `${goal.target.toLocaleString()} ${map[goal.type]} / day`;
+}
+
+async function clearToday() {
+  if (!confirm("Clear all of today's logged activities?")) return;
+  entries = [];
+  const dayData = { date:todayStr(), entries, goal };
+  allDays[todayStr()] = dayData;
+  await syncSaveDay(todayStr(), dayData);
+  updateDashboard();
+  renderLog();
+  showToast("Today's log cleared.");
+}
+
+/* ════════════════════════════════════════════════════════
+   TOAST
+════════════════════════════════════════════════════════ */
+let _toastTimer;
+function showToast(msg) {
+  const t = document.getElementById('toast');
+  t.textContent = msg;
+  t.classList.add('show');
+  clearTimeout(_toastTimer);
+  _toastTimer = setTimeout(() => t.classList.remove('show'), 2500);
+}
+
+/* ════════════════════════════════════════════════════════
+   STATUS INDICATOR
+════════════════════════════════════════════════════════ */
+function setStatus(online) {
+  const dot = document.getElementById('statusDot');
+  const txt = document.getElementById('statusTxt');
+  dot.className = `status-dot ${online ? 'status-online' : 'status-offline'}`;
+  txt.textContent = online ? 'synced' : 'local';
+}
+
+/* ════════════════════════════════════════════════════════
+   MIDNIGHT AUTO-RESET
+   Every 60s checks if date changed; if so resets today's entries.
+   Goal is never reset.
+════════════════════════════════════════════════════════ */
+let _lastDay = todayStr();
+function startMidnightWatcher() {
+  setInterval(async () => {
+    const now = todayStr();
+    if (now !== _lastDay) {
+      _lastDay = now;
+      entries  = [];
+      document.getElementById('hdrDate').textContent =
+        new Date().toLocaleDateString('en-US', { weekday:'long', year:'numeric', month:'long', day:'numeric' });
+      updateDashboard();
+      renderLog();
+      showToast('🌅 New day! Log reset.');
+    }
+  }, 60_000);
+}
+
+/* ════════════════════════════════════════════════════════
+   BOOT / INIT
+════════════════════════════════════════════════════════ */
+async function boot() {
+  /* Set today's date in header */
+  document.getElementById('hdrDate').textContent =
+    new Date().toLocaleDateString('en-US', { weekday:'long', year:'numeric', month:'long', day:'numeric' });
+
+  /* Random daily quote */
+  const qi = new Date().getDate() % QUOTES.length;
+  document.getElementById('quoteEl').textContent = `"${QUOTES[qi]}"`;
+
+  /* Load goal */
+  const savedGoal = await syncLoadGoal();
+  if (savedGoal) goal = savedGoal;
+
+  /* Load today's data */
+  const todayData = await syncLoadDay(todayStr());
+  if (todayData && todayData.entries) entries = todayData.entries;
+
+  /* Load all days for calendar */
+  allDays = await syncLoadAllDays();
+  if (!allDays[todayStr()] && entries.length) allDays[todayStr()] = { date:todayStr(), entries, goal };
+
+  /* Render everything */
+  updateDashboard();
+  fillSettingsForm();
+  buildExGrid('push');
+  renderLog();
+  startMidnightWatcher();
+
+  /* Hide loading screen, show app */
+  document.getElementById('loadingScreen').style.display = 'none';
+  document.getElementById('appShell').classList.remove('hidden');
+}
+
+/* ────────────────────────────────────────────────────────
+   Firebase-first boot: wait for 'fb-ready' event.
+   Timeout after 4s → fall back to localStorage-only mode.
+──────────────────────────────────────────────────────── */
+let _booted = false;
+
+window.addEventListener('fb-ready', () => {
+  if (_booted) return;
+  _booted = true;
+  setStatus(true);
+  boot();
+});
+
+// Fallback: if Firebase isn't configured or takes too long, boot offline
+setTimeout(() => {
+  if (_booted) return;
+  _booted = true;
+  setStatus(false);
+  boot();
+}, 4000);
+
+</script>
+</body>
+</html>
